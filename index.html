@@ -719,204 +719,356 @@
 </div>
 
 <script>
-// ============================================================
-// MAIN STATE & STORAGE MANAGEMENT
-// ============================================================
+(function(){
+  const STORAGE_KEY = 'epi-safety-checklist-v1';
 
-const STORAGE_KEY = 'epi-safety-checklist-v1';
-let state = {};
-let saveTimer = null;
-let lastSaveTime = null;
+  function escape(s){ return (s===undefined||s===null) ? '' : String(s); }
 
-function escape(s) {
-  return (s === undefined || s === null) ? '' : String(s);
-}
+  // Build a serializable snapshot from the DOM
+  function collectSnapshot() {
+    const snapshot = { meta: {}, items: {} };
+    // meta
+    snapshot.meta.inspectors = escape(document.getElementById('inspectors')?.value || '');
+    snapshot.meta.inspectionDate = escape(document.getElementById('inspectionDate')?.value || '');
+    snapshot.meta.sigName = escape(document.getElementById('sigName')?.value || '');
+    snapshot.meta.savedAt = new Date().toISOString();
 
-// Collect current DOM state into a snapshot object
-function collectSnapshot() {
-  const snapshot = { meta: {}, items: {} };
-  
-  // meta fields
-  snapshot.meta.inspectors = escape(document.getElementById('inspectors')?.value || '');
-  snapshot.meta.inspectionDate = escape(document.getElementById('inspectionDate')?.value || '');
-  snapshot.meta.sigName = escape(document.getElementById('sigName')?.value || '');
-  snapshot.meta.savedAt = new Date().toISOString();
+    // items: iterate zones & items using element ids: item-{zi}-{ii}
+    document.querySelectorAll('[id^="item-"]').forEach(itemEl => {
+      const id = itemEl.id.replace(/^item-/, ''); // "zi-ii"
+      const [zi, ii] = id.split('-').map(n => parseInt(n,10));
+      const key = `z${zi}-i${ii}`;
 
-  // items: iterate through all item elements
-  document.querySelectorAll('[id^="item-"]').forEach(itemEl => {
-    const id = itemEl.id.replace(/^item-/, '');
-    const [zi, ii] = id.split('-').map(n => parseInt(n, 10));
-    const key = `z${zi}-i${ii}`;
+      const checkEl = itemEl.querySelector('.item-check');
+      const checked = !!(checkEl && (checkEl.classList.contains('checked') || checkEl.textContent.trim().length));
 
-    const checkEl = itemEl.querySelector('.item-check');
-    const checked = !!(checkEl && (checkEl.classList.contains('checked') || checkEl.textContent.trim().length));
+      const passBtn = itemEl.querySelector('.pf-btn.pass-btn');
+      const failBtn = itemEl.querySelector('.pf-btn.fail-btn');
+      const pf = passBtn?.classList.contains('active') ? 'pass' : (failBtn?.classList.contains('active') ? 'fail' : null);
 
-    const passBtn = itemEl.querySelector('.pf-btn.pass-btn');
-    const failBtn = itemEl.querySelector('.pf-btn.fail-btn');
-    const pf = passBtn?.classList.contains('active') ? 'pass' : (failBtn?.classList.contains('active') ? 'fail' : null);
+      const notes = itemEl.querySelector('input[data-role="notes"]')?.value || '';
 
-    const notes = itemEl.querySelector('input[data-role="notes"]')?.value || '';
+      const extras = {};
+      itemEl.querySelectorAll('input[data-extra]').forEach(inp => {
+        const exi = inp.getAttribute('data-extra');
+        extras[exi] = inp.value || '';
+      });
 
-    const extras = {};
-    itemEl.querySelectorAll('input[data-extra]').forEach(inp => {
-      const exi = inp.getAttribute('data-extra');
-      extras[exi] = inp.value || '';
+      let circle = null;
+      const circleSelected = itemEl.querySelector('.circle-choice button.selected');
+      if (circleSelected) circle = circleSelected.getAttribute('data-name') || circleSelected.textContent.trim();
+
+      snapshot.items[key] = { checked, pf, notes, extras, circle };
     });
 
-    const circle = (() => {
-      const selected = itemEl.querySelector('.circle-choice button.selected');
-      return selected ? (selected.getAttribute('data-name') || selected.textContent.trim()) : null;
-    })();
-
-    snapshot.items[key] = { checked, pf, notes, extras, circle, photos: [] };
-  });
-
-  return snapshot;
-}
-
-// Save snapshot to localStorage
-function saveToLocal() {
-  try {
-    const snap = collectSnapshot();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
-    lastSaveTime = new Date();
-    updateSaveStatus();
-    return true;
-  } catch (e) {
-    console.error('Save failed:', e);
-    return false;
+    return snapshot;
   }
-}
 
-// Load snapshot from localStorage
-function loadFromLocal() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const snap = JSON.parse(raw);
-    applySnapshot(snap);
-    lastSaveTime = new Date(snap.meta?.savedAt);
-    updateSaveStatus();
-    return snap;
-  } catch (e) {
-    console.error('Load failed:', e);
-    return null;
-  }
-}
-
-// Apply snapshot to DOM
-function applySnapshot(snap) {
-  if (!snap) return;
-  try {
-    // apply meta
-    if (snap.meta?.inspectors !== undefined) document.getElementById('inspectors').value = snap.meta.inspectors;
-    if (snap.meta?.inspectionDate !== undefined) document.getElementById('inspectionDate').value = snap.meta.inspectionDate;
-    if (snap.meta?.sigName !== undefined) document.getElementById('sigName').value = snap.meta.sigName;
-
-    // apply items
-    Object.keys(snap.items).forEach(key => {
-      const parts = key.match(/^z(\d+)-i(\d+)$/);
-      if (!parts) return;
-      const [, zi, ii] = parts;
-      const itemEl = document.getElementById(`item-${zi}-${ii}`);
-      if (!itemEl) return;
-      const data = snap.items[key];
-
-      // checkbox
-      const checkEl = itemEl.querySelector('.item-check');
-      if (checkEl) {
-        if (data.checked) {
-          checkEl.classList.add('checked');
-          checkEl.textContent = '✓';
-        } else {
-          checkEl.classList.remove('checked');
-          checkEl.textContent = '';
+  // Apply a snapshot back to the DOM
+  function applySnapshot(snapshot) {
+    if (!snapshot) return;
+    try {
+      if (snapshot.meta) {
+        if (typeof snapshot.meta.inspectors !== 'undefined') {
+          const insp = document.getElementById('inspectors');
+          if (insp) insp.value = snapshot.meta.inspectors;
+        }
+        if (typeof snapshot.meta.inspectionDate !== 'undefined') {
+          const date = document.getElementById('inspectionDate');
+          if (date) date.value = snapshot.meta.inspectionDate;
+        }
+        if (typeof snapshot.meta.sigName !== 'undefined') {
+          const sig = document.getElementById('sigName');
+          if (sig) sig.value = snapshot.meta.sigName;
         }
       }
 
-      // pass/fail buttons
-      const passBtn = itemEl.querySelector('.pf-btn.pass-btn');
-      const failBtn = itemEl.querySelector('.pf-btn.fail-btn');
-      itemEl.classList.remove('is-pass', 'is-fail');
-      if (passBtn) passBtn.classList.remove('active');
-      if (failBtn) failBtn.classList.remove('active');
+      if (snapshot.items) {
+        Object.keys(snapshot.items).forEach(key => {
+          const parts = key.match(/^z(\d+)-i(\d+)$/);
+          if (!parts) return;
+          const zi = parts[1], ii = parts[2];
+          const itemEl = document.getElementById(`item-${zi}-${ii}`);
+          if (!itemEl) return;
+          const data = snapshot.items[key];
 
-      if (data.pf === 'pass') {
-        if (passBtn) passBtn.classList.add('active');
-        itemEl.classList.add('is-pass');
-      } else if (data.pf === 'fail') {
-        if (failBtn) failBtn.classList.add('active');
-        itemEl.classList.add('is-fail');
+          // checked
+          const checkEl = itemEl.querySelector('.item-check');
+          if (checkEl) {
+            if (data.checked) {
+              checkEl.classList.add('checked');
+              checkEl.textContent = '✓';
+            } else {
+              checkEl.classList.remove('checked');
+              checkEl.textContent = '';
+            }
+          }
+
+          // pf buttons & item class
+          const passBtn = itemEl.querySelector('.pf-btn.pass-btn');
+          const failBtn = itemEl.querySelector('.pf-btn.fail-btn');
+          itemEl.classList.remove('is-pass','is-fail');
+          if (passBtn) passBtn.classList.remove('active');
+          if (failBtn) failBtn.classList.remove('active');
+          if (data.pf === 'pass') {
+            if (passBtn) passBtn.classList.add('active');
+            itemEl.classList.add('is-pass');
+          } else if (data.pf === 'fail') {
+            if (failBtn) failBtn.classList.add('active');
+            itemEl.classList.add('is-fail');
+          }
+
+          // notes
+          const notes = itemEl.querySelector('input[data-role="notes"]');
+          if (notes && typeof data.notes !== 'undefined') notes.value = data.notes;
+
+          // extras
+          itemEl.querySelectorAll('input[data-extra]').forEach(inp=>{
+            const exi = inp.getAttribute('data-extra');
+            if (data.extras && typeof data.extras[exi] !== 'undefined') inp.value = data.extras[exi];
+          });
+
+          // circle
+          itemEl.querySelectorAll('.circle-choice button').forEach(btn=>{
+            btn.classList.remove('selected');
+            const name = btn.getAttribute('data-name') || btn.textContent.trim();
+            if (data.circle && name === data.circle) btn.classList.add('selected');
+          });
+
+          // photo-section visibility (keep hidden if no fail)
+          const photoSection = itemEl.querySelector('[data-role="photo-section"]');
+          if (photoSection) {
+            if (data.pf === 'fail') photoSection.classList.remove('hidden');
+            else photoSection.classList.add('hidden');
+          }
+        });
       }
 
-      // notes
-      const notes = itemEl.querySelector('input[data-role="notes"]');
-      if (notes && typeof data.notes !== 'undefined') notes.value = data.notes;
+      // If the app has an updateAll() function, call it to refresh counts/progress
+      try { if (typeof updateAll === 'function') updateAll(); } catch(e) {}
+    } catch(e) {
+      console.error('applySnapshot error', e);
+    }
+  }
 
-      // extras
-      itemEl.querySelectorAll('input[data-extra]').forEach(inp => {
-        const exi = inp.getAttribute('data-extra');
-        if (data.extras && typeof data.extras[exi] !== 'undefined') inp.value = data.extras[exi];
+  // Save to localStorage
+  function saveToLocal() {
+    try {
+      const snap = collectSnapshot();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
+      updateSaveStatus();
+      return true;
+    } catch(e) { console.error('Save failed', e); return false; }
+  }
+
+  // Load from localStorage
+  function loadFromLocal() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const snap = JSON.parse(raw);
+      applySnapshot(snap);
+      lastSaveTime = new Date(snap.meta?.savedAt);
+      return snap;
+    } catch(e){ console.error('Load failed', e); return null; }
+  }
+
+  let lastSaveTime = null;
+
+  function updateSaveStatus() {
+    const statusEl = document.getElementById('saveStatus');
+    if (!statusEl) return;
+    
+    lastSaveTime = new Date();
+    const now = new Date();
+    statusEl.textContent = '✓ Just saved';
+    
+    // Update periodically
+    setInterval(() => {
+      if (!lastSaveTime) return;
+      const now = new Date();
+      const diff = Math.round((now - lastSaveTime) / 1000);
+      
+      if (diff < 60) {
+        statusEl.textContent = diff === 0 ? '✓ Just saved' : `✓ Saved ${diff}s ago`;
+      } else if (diff < 3600) {
+        const mins = Math.round(diff / 60);
+        statusEl.textContent = `✓ Saved ${mins}m ago`;
+      } else {
+        statusEl.textContent = `✓ Saved ${lastSaveTime.toLocaleTimeString()}`;
+      }
+    }, 1000);
+  }
+
+  // Export snapshot as a downloadable JSON file
+  function exportToFile() {
+    const snap = collectSnapshot();
+    const blob = new Blob([JSON.stringify(snap, null, 2)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `epi-checklist-${new Date().toISOString().slice(0,19).replace(/:/g,'-')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  // Import from a JSON object (from file or paste)
+  function importFromObject(obj) {
+    if (!obj) return false;
+    applySnapshot(obj);
+    saveToLocal();
+    return true;
+  }
+
+  // Read file input and import
+  function handleFileLoad(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result);
+        importFromObject(parsed);
+        alert('Imported checklist data.');
+      } catch(e) {
+        alert('Invalid JSON file.');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // Wire up UI and auto-save on relevant events
+  document.addEventListener('DOMContentLoaded', () => {
+    // Auto-load saved state if present
+    loadFromLocal();
+
+    // Buttons
+    const saveBtn = document.getElementById('saveBtn');
+    if (saveBtn) saveBtn.addEventListener('click', saveToLocal);
+
+    const loadBtn = document.getElementById('loadBtn');
+    const loadInput = document.getElementById('loadInput');
+    if (loadBtn && loadInput) {
+      loadBtn.addEventListener('click', ()=> loadInput.click());
+      loadInput.addEventListener('change', (ev)=>{
+        if (!ev.target.files || !ev.target.files[0]) return;
+        handleFileLoad(ev.target.files[0]);
+        ev.target.value = '';
       });
+    }
 
-      // circle selection
-      itemEl.querySelectorAll('.circle-choice button').forEach(btn => {
-        btn.classList.remove('selected');
-        const name = btn.getAttribute('data-name') || btn.textContent.trim();
-        if (data.circle && name === data.circle) btn.classList.add('selected');
-      });
+    const printBtn = document.getElementById('printBtn');
+    if (printBtn) printBtn.addEventListener('click', ()=> window.print());
 
-      // photo section visibility
-      const photoSection = itemEl.querySelector('[data-role="photo-section"]');
-      if (photoSection) {
-        if (data.pf === 'fail') photoSection.classList.remove('hidden');
-        else photoSection.classList.add('hidden');
+    const exportBtn = document.getElementById('exportBtn');
+    if (exportBtn) exportBtn.addEventListener('click', exportToFile);
+
+    // Auto-save when user interacts with checklist inputs/buttons
+    const container = document.getElementById('zonesContainer') || document;
+    let saveTimer = null;
+    function scheduleSave() {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(saveToLocal, 600);
+    }
+
+    // clicks (for checkboxes / pf buttons / circle selections)
+    container.addEventListener('click', (ev)=>{
+      const t = ev.target;
+      // toggle item-check if clicked
+      if (t.closest('.item-check')) {
+        const check = t.closest('.item-check');
+        if (check.classList.contains('checked')) {
+          check.classList.remove('checked'); check.textContent = '';
+        } else { check.classList.add('checked'); check.textContent = '✓'; }
+        scheduleSave();
+      }
+
+      // pf buttons
+      if (t.closest('.pf-btn')) {
+        const btn = t.closest('.pf-btn');
+        const item = btn.closest('.item');
+        if (!item) return;
+        item.querySelectorAll('.pf-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        // set item class
+        item.classList.remove('is-pass','is-fail');
+        if (btn.getAttribute('data-pf') === 'pass') item.classList.add('is-pass');
+        if (btn.getAttribute('data-pf') === 'fail') item.classList.add('is-fail');
+        // photo visibility for fail
+        const photoSection = item.querySelector('[data-role="photo-section"]');
+        if (photoSection) {
+          if (btn.getAttribute('data-pf') === 'fail') photoSection.classList.remove('hidden');
+          else photoSection.classList.add('hidden');
+        }
+        scheduleSave();
+      }
+
+      // circle-choice
+      if (t.closest('.circle-choice button')) {
+        const btn = t.closest('.circle-choice button');
+        const parent = btn.closest('.circle-choice');
+        parent.querySelectorAll('button').forEach(b=>b.classList.remove('selected'));
+        btn.classList.add('selected');
+        scheduleSave();
       }
     });
 
-    if (typeof updateAll === 'function') updateAll();
-  } catch (e) {
-    console.error('applySnapshot error:', e);
-  }
-}
+    // input changes (notes, extras, meta)
+    ['input','change','blur'].forEach(evName=>{
+      container.addEventListener(evName, (ev)=>{
+        const target = ev.target;
+        if (!target) return;
+        if (target.matches('input') || target.matches('textarea') || target.matches('select')) {
+          scheduleSave();
+        }
+      }, true);
+    });
 
-// Update save status display
-function updateSaveStatus() {
-  const statusEl = document.getElementById('saveStatus');
-  if (!statusEl) return;
-  
-  if (lastSaveTime) {
-    const now = new Date();
-    const diff = Math.round((now - lastSaveTime) / 1000);
-    
-    if (diff < 60) {
-      statusEl.textContent = diff === 0 ? '✓ Just saved' : `✓ Saved ${diff}s ago`;
-    } else if (diff < 3600) {
-      const mins = Math.round(diff / 60);
-      statusEl.textContent = `✓ Saved ${mins}m ago`;
-    } else {
-      statusEl.textContent = `✓ Saved ${lastSaveTime.toLocaleTimeString()}`;
-    }
-  } else {
-    statusEl.textContent = 'No saves yet';
-  }
-}
+    // keyboard-friendly: pressing space/enter on .item-check toggles
+    container.addEventListener('keydown', (ev)=>{
+      const t = ev.target;
+      if (t.classList && t.classList.contains('item-check') && (ev.key === ' ' || ev.key === 'Enter')) {
+        ev.preventDefault();
+        t.click();
+      }
+    });
 
-// Debounced auto-save
-function scheduleSave() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    saveToLocal();
-  }, 500);
-}
+    // provide a quick clear control
+    const clearBtn = document.getElementById('clearBtn');
+    if (clearBtn) clearBtn.addEventListener('click', ()=>{
+      if (!confirm('Clear saved checklist progress?')) return;
+      localStorage.removeItem(STORAGE_KEY);
+      location.reload();
+    });
 
-// Update every second to show "just saved" feedback
-setInterval(updateSaveStatus, 1000);
+    // Optional export button
+    const exportBtn2 = document.getElementById('export-checklist');
+    if (exportBtn2) exportBtn2.addEventListener('click', exportToFile);
 
-// ============================================================
-// DATA: ZONES AND ITEMS
-// ============================================================
+    // Optional import button
+    const importBtn = document.getElementById('import-checklist');
+    if (importBtn) importBtn.addEventListener('click', ()=>{
+      const txt = prompt('Paste checklist JSON to import:');
+      if (!txt) return;
+      try {
+        const obj = JSON.parse(txt);
+        importFromObject(obj);
+        alert('Imported checklist state.');
+      } catch(e) { alert('Invalid JSON'); }
+    });
 
+    updateSaveStatus();
+  });
+
+  // Expose to global scope for other scripts
+  window.saveToLocal = saveToLocal;
+  window.loadFromLocal = loadFromLocal;
+  window.exportToFile = exportToFile;
+})();
+</script>
+
+<script>
+// DATA from original
 const ZONES = [
   { name: "Entryway (by Employee/Parts & Service Entrance)", items: [
     { name: "Fire Extinguisher #21 — Across from middle/Jody's office (in extinguisher cabinet)", ext: true },
@@ -950,30 +1102,15 @@ const ZONES = [
   ]},
 ];
 
-// Initialize zones with empty items array if not already done
-ZONES.forEach(zone => {
-  if (!zone.items) zone.items = [];
-});
+let state = {};
 
-// ============================================================
-// KEY FUNCTIONS FOR STATE MANAGEMENT
-// ============================================================
-
-function key(zi, ii) {
-  return `z${zi}-i${ii}`;
-}
+function key(zi, ii) { return `z${zi}-i${ii}`; }
 
 function getState(zi, ii) {
   const k = key(zi, ii);
-  if (!state[k]) {
-    state[k] = { checked: false, pf: null, notes: '', extras: {}, circle: null, photos: [] };
-  }
+  if (!state[k]) state[k] = { checked: false, pf: null, notes: '', extras: {}, circle: null };
   return state[k];
 }
-
-// ============================================================
-// RENDERING
-// ============================================================
 
 const container = document.getElementById('zonesContainer');
 
@@ -991,13 +1128,9 @@ function renderZones() {
         <div class="zone-num">${zi + 1}</div>
         <h3>${escapeHtml(zone.name)}</h3>
       </div>
-      <div style="display:flex;align-items:center;">
-        <span class="zone-progress-mini" id="zoneProgress-${zi}">0/${zone.items.length}</span>
-      </div>
+      <span class="zone-progress-mini" id="zoneProgress-${zi}">0/${zone.items.length}</span>
     `;
-    header.addEventListener('click', () => {
-      zoneEl.classList.toggle('collapsed');
-    });
+    header.addEventListener('click', () => zoneEl.classList.toggle('collapsed'));
     zoneEl.appendChild(header);
 
     const body = document.createElement('div');
@@ -1020,34 +1153,11 @@ function renderItem(zone, zi, item, ii) {
   if (s.pf === 'pass') itemEl.classList.add('is-pass');
   if (s.pf === 'fail') itemEl.classList.add('is-fail');
 
-  const circleHtml = (item.circleOptions && item.circleOptions.length) ? `
-    <div class="circle-choice">
-      ${item.circleOptions.map(name => `
-        <button type="button" class="circle-btn${s.circle === name ? ' selected' : ''}" data-name="${escapeHtml(name)}">
-          ${escapeHtml(name)}
-        </button>
-      `).join('')}
-    </div>
-  ` : '';
-
-  const extraHtml = (item.extra && item.extra.length) ? `
-    <div class="extras-list">
-      ${item.extra.map((e, ei) => `
-        <div class="extra-field">
-          <label>${escapeHtml(e.label)}</label>
-          <input type="text" data-extra="${ei}" placeholder="${escapeHtml(e.placeholder || '')}" value="${escapeHtml(s.extras[ei] || '')}">
-        </div>
-      `).join('')}
-    </div>
-  ` : '';
-
   itemEl.innerHTML = `
     <div class="item-head">
       <div class="item-check${s.checked ? ' checked' : ''}" data-role="check">${s.checked ? '✓' : ''}</div>
       <div class="item-body">
         <div class="item-name">${escapeHtml(item.name)}</div>
-        ${circleHtml}
-        ${extraHtml}
       </div>
     </div>
     <div class="pf-row">
@@ -1058,13 +1168,12 @@ function renderItem(zone, zi, item, ii) {
       <input type="text" placeholder="Notes..." data-role="notes" value="${escapeHtml(s.notes || '')}">
     </div>
     <div class="photo-section${s.pf === 'fail' ? '' : ' hidden'}" data-role="photo-section">
-      <input type="file" accept="image/*" capture="environment" multiple style="display:none" data-role="photo-input">
       <button type="button" class="photo-add-btn no-print" data-role="photo-add-btn">📷 Add Photo of Failed Item</button>
       <div class="photo-thumbs" data-role="photo-thumbs"></div>
     </div>
   `;
 
-  // Checkbox toggle
+  // checkbox toggle
   itemEl.querySelector('[data-role="check"]').addEventListener('click', () => {
     const check = itemEl.querySelector('[data-role="check"]');
     if (check.classList.contains('checked')) {
@@ -1076,7 +1185,7 @@ function renderItem(zone, zi, item, ii) {
       check.textContent = '✓';
       s.checked = true;
     }
-    scheduleSave();
+    window.scheduleSave?.();
     updateAll();
   });
 
@@ -1099,27 +1208,8 @@ function renderItem(zone, zi, item, ii) {
         else photoSection.classList.add('hidden');
       }
 
-      scheduleSave();
+      window.scheduleSave?.();
       updateAll();
-    });
-  });
-
-  // Circle buttons
-  itemEl.querySelectorAll('.circle-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      itemEl.querySelectorAll('.circle-btn').forEach(b => b.classList.remove('selected'));
-      btn.classList.add('selected');
-      s.circle = btn.getAttribute('data-name');
-      scheduleSave();
-    });
-  });
-
-  // Extra inputs
-  itemEl.querySelectorAll('input[data-extra]').forEach(inp => {
-    inp.addEventListener('input', () => {
-      const exi = inp.getAttribute('data-extra');
-      s.extras[exi] = inp.value;
-      scheduleSave();
     });
   });
 
@@ -1128,7 +1218,7 @@ function renderItem(zone, zi, item, ii) {
   if (notesInput) {
     notesInput.addEventListener('input', () => {
       s.notes = notesInput.value;
-      scheduleSave();
+      window.scheduleSave?.();
     });
   }
 
@@ -1141,11 +1231,7 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
-// ============================================================
-// PROGRESS & FLAGGED ITEMS
-// ============================================================
-
-function updateAll(rerenderZoneMini = true) {
+function updateAll() {
   let checkedCount = 0;
   let flaggedItems = [];
 
@@ -1162,10 +1248,8 @@ function updateAll(rerenderZoneMini = true) {
       }
     });
 
-    if (rerenderZoneMini) {
-      const miniEl = document.getElementById(`zoneProgress-${zi}`);
-      if (miniEl) miniEl.textContent = `${zoneChecked}/${zone.items.length}`;
-    }
+    const miniEl = document.getElementById(`zoneProgress-${zi}`);
+    if (miniEl) miniEl.textContent = `${zoneChecked}/${zone.items.length}`;
   });
 
   const total = ZONES.reduce((sum, z) => sum + z.items.length, 0);
@@ -1194,10 +1278,7 @@ function updateAll(rerenderZoneMini = true) {
   }
 }
 
-// ============================================================
-// CONTROLS & UI HANDLERS
-// ============================================================
-
+// Control buttons
 document.getElementById('expandAllBtn').addEventListener('click', () => {
   document.querySelectorAll('.zone').forEach(z => z.classList.remove('collapsed'));
 });
@@ -1206,101 +1287,23 @@ document.getElementById('collapseAllBtn').addEventListener('click', () => {
   document.querySelectorAll('.zone').forEach(z => z.classList.add('collapsed'));
 });
 
-document.getElementById('printBtn').addEventListener('click', () => {
-  document.querySelectorAll('.zone').forEach(z => z.classList.remove('collapsed'));
-  document.querySelectorAll('.zone-body').forEach(b => {
-    b.style.maxHeight = 'none';
-  });
-  window.requestAnimationFrame(() => {
-    window.requestAnimationFrame(() => {
-      window.print();
-    });
-  });
-});
-
-document.getElementById('clearBtn').addEventListener('click', () => {
-  if (!confirm('Clear all progress? This cannot be undone.')) return;
-  localStorage.removeItem(STORAGE_KEY);
-  state = {};
-  lastSaveTime = null;
-  renderZones();
-  updateAll();
-  updateSaveStatus();
-});
-
-document.getElementById('saveBtn').addEventListener('click', saveToLocal);
-
-document.getElementById('loadBtn').addEventListener('click', () => {
-  document.getElementById('loadInput').click();
-});
-
-document.getElementById('loadInput').addEventListener('change', (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = (ev) => {
-    try {
-      const payload = JSON.parse(ev.target.result);
-      Object.keys(state).forEach(k => delete state[k]);
-      Object.assign(state, payload.items || {});
-      applySnapshot(payload);
-      renderZones();
-      updateAll();
-      lastSaveTime = new Date();
-      updateSaveStatus();
-      alert('Successfully loaded progress!');
-    } catch (err) {
-      alert('Could not load file — it may not be a valid progress file.');
-    }
-  };
-  reader.readAsText(file);
-  e.target.value = '';
-});
-
-// ============================================================
-// INITIALIZATION
-// ============================================================
-
 document.addEventListener('DOMContentLoaded', () => {
-  // Set today's date as default
   const dateInput = document.getElementById('inspectionDate');
   if (dateInput) {
     dateInput.valueAsDate = new Date();
   }
 
-  // Render zones
   renderZones();
   updateAll();
-
-  // Load saved progress
-  loadFromLocal();
-
-  // Set up auto-save listeners on the container
-  const container = document.getElementById('zonesContainer');
-  
-  // Listen for input changes across all items
-  container.addEventListener('change', (ev) => {
-    if (ev.target.matches('input') || ev.target.matches('textarea') || ev.target.matches('select')) {
-      scheduleSave();
-    }
-  }, true);
-
-  container.addEventListener('input', (ev) => {
-    if (ev.target.matches('input') || ev.target.matches('textarea')) {
-      scheduleSave();
-    }
-  }, true);
-
-  // Listen for meta field changes
-  ['inspectors', 'inspectionDate', 'sigName'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.addEventListener('change', scheduleSave);
-      el.addEventListener('input', scheduleSave);
-    }
-  });
+  window.loadFromLocal?.();
 });
 
+// Expose for auto-save
+let scheduleSaveTimer = null;
+window.scheduleSave = function() {
+  clearTimeout(scheduleSaveTimer);
+  scheduleSaveTimer = setTimeout(() => window.saveToLocal?.(), 600);
+};
 </script>
 
 </body>
